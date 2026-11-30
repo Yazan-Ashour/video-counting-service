@@ -1,0 +1,59 @@
+x-app: &app
+  image: video-counting-service:latest
+  restart: unless-stopped
+  environment:
+    REDIS_URL: redis://redis:6379/0
+    OMP_NUM_THREADS: ${OMP_NUM_THREADS:-2}
+  volumes:
+    - job-data:/data
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    <<: *app
+    build: .
+    ports:
+      - "8000:8000"
+    networks:
+      - backend
+      - frontend
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    <<: *app
+    pull_policy: never
+    command: ["python", "-m", "app.worker"]
+    networks:
+      - backend
+    depends_on:
+      redis:
+        condition: service_healthy
+
+networks:
+  backend:
+    internal: true
+  frontend: {}
+
+volumes:
+  job-data: {}
+  redis-data: {}
