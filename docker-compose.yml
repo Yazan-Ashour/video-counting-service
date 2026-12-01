@@ -2,6 +2,8 @@ x-app: &app
   image: video-counting-service:latest
   restart: unless-stopped
   environment:
+    MAX_VIDEO_SECONDS: ${MAX_VIDEO_SECONDS:-300}
+    MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
     REDIS_URL: redis://redis:6379/0
     OMP_NUM_THREADS: ${OMP_NUM_THREADS:-2}
   volumes:
