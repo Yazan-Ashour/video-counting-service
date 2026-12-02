@@ -22,7 +22,7 @@ def rate_limit_key():
 
 limiter = Limiter(
     key_func=rate_limit_key,
-    storage_uri=settings.redis_url,
+    storage_uri=settings.rate_limit_storage_uri,
     default_limits=[settings.rate_limit_default],
     headers_enabled=True,
 )

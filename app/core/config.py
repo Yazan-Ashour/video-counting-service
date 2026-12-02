@@ -42,6 +42,7 @@ class Settings:
         self.jwt_expire_minutes = int(env("JWT_EXPIRE_MINUTES", "60"))
         self.rate_limit_default = env("RATE_LIMIT_DEFAULT", "300 per minute")
         self.rate_limit_login = env("RATE_LIMIT_LOGIN", "10 per minute")
+        self.rate_limit_storage_uri = env("RATE_LIMIT_STORAGE_URI", self.redis_url)        
         self.log_level = env("LOG_LEVEL", "INFO").upper()                
 
         self.target_classes = {
