@@ -5,4 +5,4 @@ __pycache__
 samples
 results
 loadtest
-models
+models*.pt

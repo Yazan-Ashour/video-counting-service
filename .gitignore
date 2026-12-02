@@ -6,4 +6,4 @@ __pycache__/
 *.pyc
 out.mp4
 report.csv
-report.json
+report.json*.pt
