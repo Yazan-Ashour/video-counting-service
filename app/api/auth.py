@@ -1,6 +1,6 @@
 """Token endpoint."""
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, g, jsonify, request
 
 from app.core.config import settings
 from app.core.errors import ApiError
@@ -29,5 +29,6 @@ def issue_token():
     username, password = read_credentials()
     if not verify_credentials(username, password):
         raise ApiError(401, "invalid_credentials", "Incorrect username or password")
+    g.user = username
     token, lifetime = create_access_token(username)
     return jsonify({"access_token": token, "token_type": "bearer", "expires_in": lifetime})

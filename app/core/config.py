@@ -41,7 +41,8 @@ class Settings:
         self.jwt_algorithm = "HS256"
         self.jwt_expire_minutes = int(env("JWT_EXPIRE_MINUTES", "60"))
         self.rate_limit_default = env("RATE_LIMIT_DEFAULT", "300 per minute")
-        self.rate_limit_login = env("RATE_LIMIT_LOGIN", "10 per minute")        
+        self.rate_limit_login = env("RATE_LIMIT_LOGIN", "10 per minute")
+        self.log_level = env("LOG_LEVEL", "INFO").upper()                
 
         self.target_classes = {
             0: "person",

@@ -10,6 +10,8 @@ from app.core.config import settings
 from app.core.errors import ApiError
 from app.core.rate_limit import limiter
 from app.core.security import bearer_token, decode_token
+from app.api.middleware import register_request_logging
+from app.core.logging import configure_logging
 
 
 def require_token():
@@ -23,9 +25,11 @@ def require_token():
 def create_app():
     """Build and configure the Flask application."""
     settings.validate()
+    configure_logging()
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = settings.max_upload_mb * 1024 * 1024
     register_error_handlers(app)
+    register_request_logging(app)
     limiter.init_app(app)
     api_v1.before_request(require_token)
     app.register_blueprint(health_bp)
