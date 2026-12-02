@@ -5,7 +5,7 @@ import logging
 from redis import Redis
 from rq import Queue, SimpleWorker
 
-from app import config
+from app.core.config import settings
 
 
 def main():
@@ -13,8 +13,8 @@ def main():
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
     )
-    connection = Redis.from_url(config.REDIS_URL)
-    queue = Queue(config.QUEUE_NAME, connection=connection)
+    connection = Redis.from_url(settings.redis_url)
+    queue = Queue(settings.queue_name, connection=connection)
     SimpleWorker([queue], connection=connection).work()
 
 

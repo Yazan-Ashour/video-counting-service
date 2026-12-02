@@ -3,17 +3,18 @@
 import argparse
 from pathlib import Path
 
-from app import config, storage
-from app.processor import process_video
+from app.core.config import settings
+from app.services import storage
+from app.services.processor import process_video
 
 
 def main():
     """Parse arguments, process the video and print the totals."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video")
-    parser.add_argument("--model", default=config.DEFAULT_MODEL)
-    parser.add_argument("--confidence", type=float, default=config.DEFAULT_CONFIDENCE)
-    parser.add_argument("--line", default=config.DEFAULT_LINE)
+    parser.add_argument("--model", default=settings.default_model)
+    parser.add_argument("--confidence", type=float, default=settings.default_confidence)
+    parser.add_argument("--line", default=settings.default_line)
     parser.add_argument("--out", default="results/local")
     args = parser.parse_args()
 

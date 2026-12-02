@@ -5,9 +5,9 @@ from pathlib import Path
 
 from rq import get_current_job
 
-from app import storage
-from app.errors import ModelError, VideoError
-from app.processor import process_video
+from app.core.errors import ModelError, VideoError
+from app.services import storage
+from app.services.processor import process_video
 
 logger = logging.getLogger(__name__)
 

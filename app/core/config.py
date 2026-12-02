@@ -1,0 +1,49 @@
+"""Application settings loaded once from environment variables."""
+
+import os
+from pathlib import Path
+
+
+def read_list(name, default):
+    """Read a comma-separated environment variable as a tuple."""
+    raw = os.environ.get(name, default)
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+class Settings:
+    """Container for every configurable value of the service."""
+
+    def __init__(self):
+        env = os.environ.get
+        self.redis_url = env("REDIS_URL", "redis://redis:6379/0")
+        self.data_dir = Path(env("DATA_DIR", "/data"))
+        self.models_dir = Path(env("MODELS_DIR", "/models"))
+        self.queue_name = env("QUEUE_NAME", "video")
+
+        self.allowed_models = read_list("ALLOWED_MODELS", "yolov8n,yolov8s")
+        self.default_model = env("DEFAULT_MODEL", "yolov8n")
+        self.default_confidence = float(env("DEFAULT_CONFIDENCE", "0.35"))
+        self.default_line = env("DEFAULT_LINE", "0,0.5,1,0.5")
+
+        self.allowed_extensions = read_list("ALLOWED_EXTENSIONS", ".mp4,.avi,.mov,.mkv")
+        self.max_upload_mb = int(env("MAX_UPLOAD_MB", "200"))
+        self.max_video_seconds = int(env("MAX_VIDEO_SECONDS", "300"))
+
+        self.job_timeout_seconds = int(env("JOB_TIMEOUT_SECONDS", "1800"))
+        self.result_ttl_seconds = int(env("RESULT_TTL_SECONDS", "86400"))
+
+        self.trail_length = int(env("TRAIL_LENGTH", "30"))
+        self.progress_every = int(env("PROGRESS_EVERY", "25"))
+        self.dead_band_pixels = float(env("DEAD_BAND_PIXELS", "4.0"))
+
+        self.target_classes = {
+            0: "person",
+            1: "bicycle",
+            2: "car",
+            3: "motorcycle",
+            5: "bus",
+            7: "truck",
+        }
+
+
+settings = Settings()

@@ -8,12 +8,13 @@ from pathlib import Path
 import cv2
 from ultralytics import YOLO
 
-from app import config
-from app.counting import LineCounter
-from app.errors import ModelError, PipelineError, VideoError
+from app.core.config import settings
+from app.core.errors import ModelError, PipelineError, VideoError
+from app.services.counting import LineCounter
 
 TRACKER_CONFIG = str(Path(__file__).with_name("tracker.yaml"))
-CLASS_IDS = list(config.TARGET_CLASSES)
+CLASS_NAMES = settings.target_classes
+CLASS_IDS = list(CLASS_NAMES)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 COLORS = {
     0: (80, 200, 80),
@@ -27,7 +28,7 @@ COLORS = {
 
 def load_model(name):
     """Load YOLO weights from the local models directory."""
-    weights = config.MODELS_DIR / f"{name}.pt"
+    weights = settings.models_dir / f"{name}.pt"
     if not weights.is_file():
         raise ModelError(f"Model weights not found: {name}")
     try:
@@ -46,16 +47,16 @@ def read_video_info(capture):
     total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
     if width <= 0 or height <= 0 or fps <= 0:
         raise VideoError("The video has invalid dimensions or frame rate")
-    if total_frames > 0 and total_frames / fps > config.MAX_VIDEO_SECONDS:
+    if total_frames > 0 and total_frames / fps > settings.max_video_seconds:
         raise VideoError(
-            f"The video exceeds the {config.MAX_VIDEO_SECONDS} second limit"
+            f"The video exceeds the {settings.max_video_seconds} second limit"
         )
     return {
         "width": width,
         "height": height,
         "fps": fps,
         "total_frames": total_frames,
-        "max_frames": int(config.MAX_VIDEO_SECONDS * fps),
+        "max_frames": int(settings.max_video_seconds * fps),
     }
 
 
@@ -89,7 +90,7 @@ def draw_frame(frame, detections, trails, counter):
     for track_id, class_id, _, (x1, y1, x2, y2) in detections:
         color = COLORS[class_id]
         cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), color, 2)
-        label = f"{config.TARGET_CLASSES[class_id]} #{track_id}"
+        label = f"{CLASS_NAMES[class_id]} #{track_id}"
         draw_text(frame, label, (int(x1), max(int(y1) - 6, 14)), 0.5)
         points = list(trails[track_id])
         for first, second in zip(points, points[1:]):
@@ -130,7 +131,8 @@ def process_video(options, paths, on_progress):
         counter = LineCounter(
             (x1 * info["width"], y1 * info["height"]),
             (x2 * info["width"], y2 * info["height"]),
-            config.TARGET_CLASSES.values(),
+            CLASS_NAMES.values(),
+            dead_band=settings.dead_band_pixels,
         )
         writer = cv2.VideoWriter(
             str(paths["raw_video"]),
@@ -141,14 +143,14 @@ def process_video(options, paths, on_progress):
         if not writer.isOpened():
             raise PipelineError("The output video could not be created")
 
-        trails = defaultdict(lambda: deque(maxlen=config.TRAIL_LENGTH))
+        trails = defaultdict(lambda: deque(maxlen=settings.trail_length))
         while True:
             success, frame = capture.read()
             if not success:
                 break
             if frame_index >= info["max_frames"]:
                 raise VideoError(
-                    f"The video exceeds the {config.MAX_VIDEO_SECONDS} second limit"
+                    f"The video exceeds the {settings.max_video_seconds} second limit"
                 )
 
             result = model.track(
@@ -165,14 +167,12 @@ def process_video(options, paths, on_progress):
             for track_id, class_id, _, box in detections:
                 anchor = ((box[0] + box[2]) / 2, box[3])
                 trails[track_id].append((int(anchor[0]), int(anchor[1])))
-                counter.update(
-                    track_id, config.TARGET_CLASSES[class_id], anchor, timestamp
-                )
+                counter.update(track_id, CLASS_NAMES[class_id], anchor, timestamp)
 
             draw_frame(frame, detections, trails, counter)
             writer.write(frame)
             frame_index += 1
-            if info["total_frames"] > 0 and frame_index % config.PROGRESS_EVERY == 0:
+            if info["total_frames"] > 0 and frame_index % settings.progress_every == 0:
                 on_progress(min(frame_index / info["total_frames"], 0.99))
     finally:
         capture.release()

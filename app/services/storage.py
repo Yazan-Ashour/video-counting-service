@@ -3,14 +3,14 @@
 import csv
 import json
 
-from app import config
+from app.core.config import settings
 
 CSV_FIELDS = ("track_id", "class", "direction", "time_seconds")
 
 
 def job_dir(job_id):
     """Return the directory that holds every file of a job."""
-    return config.DATA_DIR / "jobs" / job_id
+    return settings.data_dir / "jobs" / job_id
 
 
 def output_paths(job_id):
@@ -22,6 +22,15 @@ def output_paths(job_id):
         "json": directory / "report.json",
         "csv": directory / "report.csv",
     }
+
+
+def missing_models():
+    """Return the names of allowed models whose weights are not on disk."""
+    return [
+        name
+        for name in settings.allowed_models
+        if not (settings.models_dir / f"{name}.pt").is_file()
+    ]
 
 
 def write_reports(paths, report):
