@@ -2,15 +2,19 @@
 
 import subprocess
 import time
+import logging
 from collections import defaultdict, deque
 from pathlib import Path
 
 import cv2
 from ultralytics import YOLO
+from ultralytics.trackers.basetrack import BaseTrack
 
 from app.core.config import settings
 from app.core.errors import ModelError, PipelineError, VideoError
 from app.services.counting import LineCounter
+
+logger = logging.getLogger(__name__)
 
 TRACKER_CONFIG = str(Path(__file__).with_name("tracker.yaml"))
 CLASS_NAMES = settings.target_classes
@@ -25,6 +29,7 @@ COLORS = {
     7: (230, 120, 60),
 }
 
+MODELS = {}
 
 def load_model(name):
     """Load YOLO weights from the local models directory."""
@@ -36,6 +41,27 @@ def load_model(name):
     except Exception as exc:
         raise ModelError(f"Model could not be loaded: {name}") from exc
 
+def get_model(name):
+    """Return the cached model, loading it from disk on first use."""
+    if name not in MODELS:
+        MODELS[name] = load_model(name)
+    return MODELS[name]
+
+
+def preload_models():
+    """Load every allowed model once and log the ones that cannot be loaded."""
+    for name in settings.allowed_models:
+        try:
+            get_model(name)
+        except ModelError as exc:
+            logger.warning("Model %s was not preloaded: %s", name, exc)
+    logger.info("Models loaded: %s", ", ".join(sorted(MODELS)))
+
+
+def reset_tracking(model):
+    """Discard tracker state so a job never inherits tracks from another video."""
+    model.predictor = None
+    BaseTrack.reset_id()
 
 def read_video_info(capture):
     """Validate the opened video and return its properties."""
@@ -120,7 +146,8 @@ def encode_video(raw_path, output_path):
 def process_video(options, paths, on_progress):
     """Run the full pipeline on one video and return the report."""
     started = time.monotonic()
-    model = load_model(options["model"])
+    model = get_model(options["model"])
+    reset_tracking(model)
     capture = cv2.VideoCapture(options["input_path"])
     writer = None
     frame_index = 0
@@ -178,6 +205,7 @@ def process_video(options, paths, on_progress):
         capture.release()
         if writer is not None:
             writer.release()
+        reset_tracking(model)
 
     if frame_index == 0:
         raise VideoError("No frames could be decoded from the file")
