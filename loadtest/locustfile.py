@@ -23,8 +23,14 @@ class VideoJobUser(HttpUser):
         """Poll the job until it reaches a final state."""
         deadline = time.monotonic() + JOB_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
-            response = self.client.get(f"/v1/jobs/{job_id}", name="GET /v1/jobs/{id}")
-            status = response.json().get("status")
+            with self.client.get(
+                f"/v1/jobs/{job_id}", name="GET /v1/jobs/{id}", catch_response=True
+            ) as response:
+                try:
+                    status = response.json().get("status")
+                except ValueError:
+                    response.failure("invalid JSON in status response")
+                    status = None
             if status in ("finished", "failed"):
                 return status
             time.sleep(POLL_INTERVAL_SECONDS)

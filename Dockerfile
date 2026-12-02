@@ -29,4 +29,4 @@ RUN useradd --create-home --uid 1000 appuser \
 USER appuser
 
 EXPOSE 8000
-CMD ["gunicorn", "--workers", "2", "--threads", "4", "--timeout", "120", "--bind", "0.0.0.0:8000", "app.api:app"]
+CMD ["gunicorn", "--workers", "2", "--threads", "4", "--timeout", "120", "--keep-alive", "75", "--bind", "0.0.0.0:8000", "app.api:app"]
