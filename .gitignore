@@ -5,5 +5,7 @@ results/
 __pycache__/
 *.pyc
 out.mp4
+annotated.mp4
 report.csv
-report.json*.pt
+report.json
+*.pt
