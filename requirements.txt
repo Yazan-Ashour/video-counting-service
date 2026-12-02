@@ -5,3 +5,5 @@ rq==3.0.1
 ultralytics==8.4.222
 lap==0.5.14
 numpy==2.4.6
+PyJWT==2.10.1
+Flask-Limiter==3.12

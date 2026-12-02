@@ -9,3 +9,4 @@ annotated.mp4
 report.csv
 report.json
 *.pt
+.env

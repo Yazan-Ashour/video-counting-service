@@ -35,6 +35,13 @@ class Settings:
         self.trail_length = int(env("TRAIL_LENGTH", "30"))
         self.progress_every = int(env("PROGRESS_EVERY", "25"))
         self.dead_band_pixels = float(env("DEAD_BAND_PIXELS", "4.0"))
+        self.auth_username = env("AUTH_USERNAME", "admin")
+        self.auth_password_hash = env("AUTH_PASSWORD_HASH", "")
+        self.jwt_secret = env("JWT_SECRET", "")
+        self.jwt_algorithm = "HS256"
+        self.jwt_expire_minutes = int(env("JWT_EXPIRE_MINUTES", "60"))
+        self.rate_limit_default = env("RATE_LIMIT_DEFAULT", "300 per minute")
+        self.rate_limit_login = env("RATE_LIMIT_LOGIN", "10 per minute")        
 
         self.target_classes = {
             0: "person",
@@ -44,6 +51,11 @@ class Settings:
             5: "bus",
             7: "truck",
         }
-
+    def validate(self):
+        """Raise when a required secret is missing or too weak."""
+        if not self.auth_password_hash:
+            raise RuntimeError("AUTH_PASSWORD_HASH is not set. Copy .env.example to .env")
+        if len(self.jwt_secret) < 32:
+            raise RuntimeError("JWT_SECRET must be at least 32 characters")
 
 settings = Settings()
