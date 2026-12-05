@@ -9,6 +9,10 @@ def read_list(name, default):
     raw = os.environ.get(name, default)
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
+def read_classes(name, default):
+    """Read 'id:label' pairs from an environment variable as a dictionary."""
+    pairs = (item.split(":") for item in read_list(name, default))
+    return {int(class_id): label.strip() for class_id, label in pairs}
 
 class Settings:
     """Container for every configurable value of the service."""
@@ -38,21 +42,22 @@ class Settings:
         self.auth_username = env("AUTH_USERNAME", "admin")
         self.auth_password_hash = env("AUTH_PASSWORD_HASH", "")
         self.jwt_secret = env("JWT_SECRET", "")
-        self.jwt_algorithm = "HS256"
+        self.jwt_algorithm = env("JWT_ALGORITHM", "HS256")
         self.jwt_expire_minutes = int(env("JWT_EXPIRE_MINUTES", "60"))
         self.rate_limit_default = env("RATE_LIMIT_DEFAULT", "300 per minute")
         self.rate_limit_login = env("RATE_LIMIT_LOGIN", "10 per minute")
         self.rate_limit_storage_uri = env("RATE_LIMIT_STORAGE_URI", self.redis_url)        
         self.log_level = env("LOG_LEVEL", "INFO").upper()                
 
-        self.target_classes = {
-            0: "person",
-            1: "bicycle",
-            2: "car",
-            3: "motorcycle",
-            5: "bus",
-            7: "truck",
-        }
+        self.target_classes = read_classes(
+            "TARGET_CLASSES", "0:person,1:bicycle,2:car,3:motorcycle,5:bus,7:truck"
+        )
+        self.ffmpeg_timeout_seconds = int(env("FFMPEG_TIMEOUT_SECONDS", "600"))
+        self.tracker_config = env(
+            "TRACKER_CONFIG",
+            str(Path(__file__).resolve().parents[1] / "services" / "tracker.yaml"),
+        )
+        
     def validate(self):
         """Raise when a required secret is missing or too weak."""
         if not self.auth_password_hash:

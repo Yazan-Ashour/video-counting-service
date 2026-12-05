@@ -4,7 +4,6 @@ import subprocess
 import time
 import logging
 from collections import defaultdict, deque
-from pathlib import Path
 
 import cv2
 from ultralytics import YOLO
@@ -16,7 +15,7 @@ from app.services.counting import LineCounter
 
 logger = logging.getLogger(__name__)
 
-TRACKER_CONFIG = str(Path(__file__).with_name("tracker.yaml"))
+TRACKER_CONFIG = settings.tracker_config
 CLASS_NAMES = settings.target_classes
 CLASS_IDS = list(CLASS_NAMES)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -28,6 +27,8 @@ COLORS = {
     5: (60, 200, 230),
     7: (230, 120, 60),
 }
+
+DEFAULT_COLOR = (200, 200, 200)
 
 MODELS = {}
 
@@ -114,7 +115,7 @@ def draw_frame(frame, detections, trails, counter):
     cv2.line(frame, start, end, (0, 0, 255), 2)
 
     for track_id, class_id, _, (x1, y1, x2, y2) in detections:
-        color = COLORS[class_id]
+        color = COLORS.get(class_id, DEFAULT_COLOR)
         cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), color, 2)
         label = f"{CLASS_NAMES[class_id]} #{track_id}"
         draw_text(frame, label, (int(x1), max(int(y1) - 6, 14)), 0.5)
@@ -136,7 +137,7 @@ def encode_video(raw_path, output_path):
         str(output_path),
     ]
     try:
-        subprocess.run(command, check=True, capture_output=True, timeout=600)
+        subprocess.run(command, check=True, capture_output=True, timeout=settings.ffmpeg_timeout_seconds)
     except subprocess.CalledProcessError as exc:
         raise PipelineError("Video encoding failed") from exc
     finally:
