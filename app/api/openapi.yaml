@@ -182,10 +182,19 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "503":
-          description: The job queue is unavailable (`queue_unavailable`).
+          description: |
+            The service cannot take the job. Codes: `queue_full` (the queue already holds the
+            maximum number of waiting jobs; retry after the `Retry-After` seconds) and
+            `queue_unavailable` (Redis unreachable).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (only for `queue_full`).
+              schema: {type: integer}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+              example:
+                error: {code: queue_full, message: "The job queue is full (50 waiting jobs). Retry later"}
   /api/v1/jobs/{job_id}:
     get:
       tags: [Jobs]

@@ -2,7 +2,7 @@
 
 import logging
 
-from flask import jsonify
+from flask import g, jsonify
 from redis.exceptions import RedisError
 from werkzeug.exceptions import HTTPException
 
@@ -21,7 +21,8 @@ def register_error_handlers(app):
 
     @app.errorhandler(ApiError)
     def handle_api_error(exc):
-        return error_body(exc.code, exc.message), exc.status
+        g.forced_headers = exc.headers
+        return error_body(exc.code, exc.message), exc.status, exc.headers
 
     @app.errorhandler(HTTPException)
     def handle_http_error(exc):

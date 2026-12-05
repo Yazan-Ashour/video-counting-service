@@ -26,6 +26,7 @@ import pytest
 
 from app.core.rate_limit import limiter
 from app.main import app as flask_app
+from app.services import job_service
 
 
 class FakeJob:
@@ -47,6 +48,12 @@ def reset_rate_limits():
     limiter.reset()
     yield
     limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def empty_queue(monkeypatch):
+    """Report an empty queue so tests never need Redis."""
+    monkeypatch.setattr(job_service, "queue_depth", lambda: 0)
 
 
 @pytest.fixture

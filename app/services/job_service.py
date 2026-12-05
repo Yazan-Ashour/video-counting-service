@@ -23,6 +23,22 @@ def ping():
     """Raise a Redis error when the queue backend is unreachable."""
     redis_connection.ping()
 
+def queue_depth():
+    """Return the number of jobs waiting in the queue."""
+    return queue.count
+
+
+def ensure_capacity():
+    """Raise a 503 error when the queue already holds the maximum number of jobs."""
+    limit = settings.max_queue_depth
+    if limit > 0 and queue_depth() >= limit:
+        raise ApiError(
+            503,
+            "queue_full",
+            f"The job queue is full ({limit} waiting jobs). Retry later",
+            headers={"Retry-After": str(settings.queue_retry_after_seconds)},
+        )
+
 def models_key(worker_name):
     """Return the Redis key under which a worker lists its loaded models."""
     return f"worker:models:{worker_name}"

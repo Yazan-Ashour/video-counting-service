@@ -2,13 +2,14 @@
 
 
 class ApiError(Exception):
-    """Client-facing error carrying an HTTP status and a machine-readable code."""
+    """Client-facing error carrying an HTTP status, a code and optional headers."""
 
-    def __init__(self, status, code, message):
+    def __init__(self, status, code, message, headers=None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
+        self.headers = headers or {}
 
 
 class PipelineError(Exception):

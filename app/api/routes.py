@@ -16,6 +16,7 @@ def send_artifact(job_id, key, mimetype):
 @api_v1.post("/jobs")
 def create_job():
     """Accept a video, enqueue it and return the job ID immediately."""
+    job_service.ensure_capacity()
     params = schemas.parse_job_request(request.files, request.form)
     job_id = job_service.submit_job(params)
     response = jsonify({"job_id": job_id, "status": "pending"})

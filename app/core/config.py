@@ -36,6 +36,11 @@ class Settings:
         self.job_timeout_seconds = int(env("JOB_TIMEOUT_SECONDS", "1800"))
         self.result_ttl_seconds = int(env("RESULT_TTL_SECONDS", "86400"))
 
+        self.max_queue_depth = int(env("MAX_QUEUE_DEPTH", "50"))
+        self.queue_retry_after_seconds = int(env("QUEUE_RETRY_AFTER_SECONDS", "30"))
+        self.job_files_ttl_seconds = int(env("JOB_FILES_TTL_SECONDS", "86400"))
+        self.cleanup_interval_seconds = int(env("CLEANUP_INTERVAL_SECONDS", "3600"))        
+
         self.trail_length = int(env("TRAIL_LENGTH", "30"))
         self.progress_every = int(env("PROGRESS_EVERY", "25"))
         self.dead_band_pixels = float(env("DEAD_BAND_PIXELS", "4.0"))

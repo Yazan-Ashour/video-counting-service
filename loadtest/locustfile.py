@@ -12,6 +12,7 @@ PASSWORD = os.environ.get("LOADTEST_PASSWORD", "demo-password-123")
 SETUP_TIMEOUT_SECONDS = 300
 LINE = "0,0.6,1,0.6"
 SHARED = {}
+SUBMISSIONS = {"accepted": 0, "rejected": 0}
 
 
 def prepare_shared_state(host):
@@ -56,6 +57,15 @@ def on_test_start(environment, **kwargs):
     prepare_shared_state(environment.host)
 
 
+@events.test_stop.add_listener
+def on_test_stop(environment, **kwargs):
+    """Print how many job submissions were accepted and rejected."""
+    print(
+        f"Job submissions: accepted {SUBMISSIONS['accepted']}, "
+        f"rejected with queue_full {SUBMISSIONS['rejected']}"
+    )
+
+
 class ApiUser(HttpUser):
     """Simulates a client of the counting API."""
 
@@ -90,5 +100,10 @@ class ApiUser(HttpUser):
             name="POST /api/v1/jobs",
             catch_response=True,
         ) as response:
-            if response.status_code != 202:
+            if response.status_code == 202:
+                SUBMISSIONS["accepted"] += 1
+            elif response.status_code == 503 and "queue_full" in response.text:
+                SUBMISSIONS["rejected"] += 1
+                response.success()
+            else:
                 response.failure(f"unexpected status {response.status_code}")

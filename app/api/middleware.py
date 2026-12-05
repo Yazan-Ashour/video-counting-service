@@ -36,4 +36,8 @@ def register_request_logging(app):
         )
         if g.get("request_id"):
             response.headers["X-Request-ID"] = g.request_id
+        if response.status_code < 400:
+            response.headers.pop("Retry-After", None)        
+        for name, value in g.get("forced_headers", {}).items():
+            response.headers[name] = value
         return response

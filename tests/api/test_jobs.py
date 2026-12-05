@@ -7,6 +7,7 @@ import pytest
 
 from app.main import app as flask_app
 from app.services import job_service, storage
+from app.core.config import settings
 
 JOBS_URL = "/api/v1/jobs"
 JOB_ID = "a" * 32
@@ -144,3 +145,33 @@ def test_result_with_missing_file_returns_404(client, auth_headers, make_job, mo
     response = client.get(f"{JOBS_URL}/{OTHER_JOB_ID}/result", headers=auth_headers)
     assert response.status_code == 404
     assert response.get_json()["error"]["code"] == "artifact_expired"
+
+def test_create_job_is_rejected_when_the_queue_is_full(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(settings, "max_queue_depth", 5)
+    monkeypatch.setattr(job_service, "queue_depth", lambda: 5)
+    response = client.post(JOBS_URL, data={"file": file_field()}, headers=auth_headers)
+    assert response.status_code == 503
+    assert response.get_json()["error"]["code"] == "queue_full"
+    assert response.headers["Retry-After"] == str(settings.queue_retry_after_seconds)
+
+
+def test_queue_with_room_accepts_jobs(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(settings, "max_queue_depth", 5)
+    monkeypatch.setattr(job_service, "queue_depth", lambda: 4)
+    monkeypatch.setattr(job_service, "submit_job", lambda params: JOB_ID)
+    response = client.post(JOBS_URL, data={"file": file_field()}, headers=auth_headers)
+    assert response.status_code == 202
+
+
+def test_queue_limit_can_be_disabled(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(settings, "max_queue_depth", 0)
+    monkeypatch.setattr(job_service, "queue_depth", lambda: 1000000)
+    monkeypatch.setattr(job_service, "submit_job", lambda params: JOB_ID)
+    response = client.post(JOBS_URL, data={"file": file_field()}, headers=auth_headers)
+    assert response.status_code == 202    
+
+def test_successful_responses_carry_no_retry_after(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(job_service, "submit_job", lambda params: JOB_ID)
+    response = client.post(JOBS_URL, data={"file": file_field()}, headers=auth_headers)
+    assert response.status_code == 202
+    assert "Retry-After" not in response.headers    

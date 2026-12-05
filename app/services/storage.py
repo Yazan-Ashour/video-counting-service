@@ -2,6 +2,8 @@
 
 import csv
 import json
+import shutil 
+import time
 
 from app.core.config import settings
 
@@ -41,3 +43,19 @@ def write_reports(paths, report):
         writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
         writer.writeheader()
         writer.writerows(report["events"])
+
+def delete_expired_jobs(max_age_seconds):
+    """Delete job folders not modified for max_age_seconds and return how many were removed."""
+    root = settings.data_dir / "jobs"
+    if not root.is_dir():
+        return 0
+    cutoff = time.time() - max_age_seconds
+    removed = 0
+    for directory in root.iterdir():
+        try:
+            if directory.is_dir() and directory.stat().st_mtime < cutoff:
+                shutil.rmtree(directory)
+                removed += 1
+        except OSError:
+            continue
+    return removed

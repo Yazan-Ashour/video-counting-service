@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.core.logging import configure_logging
 from app.services import job_service
 from app.services.processor import MODELS, preload_models
+from app.services.cleanup import start_cleanup_thread
 
 
 def main():
@@ -17,9 +18,11 @@ def main():
     queue = Queue(settings.queue_name, connection=connection)
     worker = SimpleWorker([queue], connection=connection)
     job_service.publish_models(worker.name, MODELS)
+    stop_cleanup = start_cleanup_thread()
     try:
         worker.work()
     finally:
+        stop_cleanup.set()
         job_service.withdraw_models(worker.name)
 
 
