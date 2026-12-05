@@ -5,17 +5,22 @@ from rq import Queue, SimpleWorker
 
 from app.core.config import settings
 from app.core.logging import configure_logging
-from app.services.processor import preload_models
+from app.services import job_service
+from app.services.processor import MODELS, preload_models
 
 
 def main():
-    """Start the worker and block until it is stopped."""
+    """Load the models, announce them and block until the worker is stopped."""
     configure_logging()
-    configure_logging()
-    preload_models()    
+    preload_models()
     connection = Redis.from_url(settings.redis_url)
     queue = Queue(settings.queue_name, connection=connection)
-    SimpleWorker([queue], connection=connection).work()
+    worker = SimpleWorker([queue], connection=connection)
+    job_service.publish_models(worker.name, MODELS)
+    try:
+        worker.work()
+    finally:
+        job_service.withdraw_models(worker.name)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,12 @@
 """Job queue operations used by the API."""
 
+import json
 import re
 import shutil
 import uuid
 
 from redis import Redis
-from rq import Queue
+from rq import Queue, Worker
 from rq.exceptions import NoSuchJobError
 from rq.job import Job
 
@@ -22,6 +23,30 @@ def ping():
     """Raise a Redis error when the queue backend is unreachable."""
     redis_connection.ping()
 
+def models_key(worker_name):
+    """Return the Redis key under which a worker lists its loaded models."""
+    return f"worker:models:{worker_name}"
+
+
+def publish_models(worker_name, names):
+    """Record the models a worker has loaded."""
+    redis_connection.set(models_key(worker_name), json.dumps(sorted(names)))
+
+
+def withdraw_models(worker_name):
+    """Remove a worker's loaded-model record."""
+    redis_connection.delete(models_key(worker_name))
+
+
+def worker_status():
+    """Return the number of live workers and the set of models they loaded."""
+    workers = Worker.all(queue=queue)
+    loaded = set()
+    for worker in workers:
+        raw = redis_connection.get(models_key(worker.name))
+        if raw:
+            loaded.update(json.loads(raw))
+    return len(workers), loaded
 
 def submit_job(params):
     """Save the upload, enqueue the processing job and return its ID."""

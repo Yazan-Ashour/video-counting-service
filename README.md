@@ -1,41 +1,66 @@
 # Video Counting Service
 
-A deployable service that detects people and vehicles in a video, tracks each object with a unique ID, and counts the objects that cross a user-defined line, per class and per direction. Other teams use it over a REST API. Videos are processed in the background, and every request returns a job ID immediately.
+A containerized REST API that detects people and vehicles in a video, tracks each object with a unique ID, and counts the objects that cross a user-defined line, per class and direction. It is secured with JWT, rate limited, writes structured JSON logs, and processes videos in a background worker. It runs fully offline after the image is built.
 
-It builds on the detection, tracking and counting work from the earlier task sheet project: [object-detection-tracking-counting](https://github.com/Yazan-Ashour/object-detection-tracking-counting).
+It builds on the detection, tracking and counting work from the earlier task-sheet project: [object-detection-tracking-counting](https://github.com/Yazan-Ashour/object-detection-tracking-counting).
 
-## Features
+## Contents
 
-- One command to start everything: `docker compose up`
-- Runs with no internet after the image is built. The model weights are baked into the image.
-- Long jobs run in a background worker. `POST` returns `202` and a `job_id` in milliseconds.
-- A bad file or a model problem fails only that job. The service stays up.
-- Detection with YOLOv8 (nano or small), ByteTrack tracking, and line-crossing counts
-- Outputs: annotated H.264 video, JSON report and CSV report
+1. [Architecture](#architecture)
+2. [Quick start](#quick-start)
+3. [Authentication](#authentication)
+4. [API](#api)
+5. [Setting the counting line](#setting-the-counting-line)
+6. [Configuration](#configuration)
+7. [Observability](#observability)
+8. [Testing](#testing)
+9. [Load test](#load-test)
+10. [Offline operation](#offline-operation)
+11. [Limitations](#limitations)
+12. [Troubleshooting](#troubleshooting)
 
 ## Architecture
 
 ```
-client --HTTP--> api (Flask + gunicorn) --enqueue--> redis <--consume-- worker (YOLOv8 + ByteTrack)
-                        |                                                   |
-                        +-------------- shared volume: /data ---------------+
+                    Bearer JWT
+  client ----HTTP----> api (Flask + gunicorn) ----enqueue----> redis <----consume---- worker
+                          |  rate limiting (redis)                |                    |
+                          |  JSON logs                            |           YOLOv8 + ByteTrack
+                          |                                       |           models loaded once
+                          +----------- shared volume /data -------+-------------------+
 ```
 
 | Service | Role | Networks |
 |---|---|---|
-| `api` | Validates requests, saves the upload, enqueues the job, serves status and results | `frontend`, `backend` |
-| `worker` | Runs detection, tracking, counting and encoding | `backend` only (no internet) |
-| `redis` | Job queue and job state | `backend` only (no internet) |
+| `api` | Authenticates, validates, saves the upload, enqueues the job, serves status and results | `frontend`, `backend` |
+| `worker` | Loads the models at startup, then runs detection, tracking, counting and encoding | `backend` only (no internet) |
+| `redis` | Job queue, job state and rate limit counters | `backend` only (no internet) |
 
-The `backend` network is declared `internal: true`, so the worker and Redis cannot reach the internet. Only the API is published on port 8000.
+The `backend` network is `internal: true`, so the worker and Redis cannot reach the internet. Only the API publishes a port (8000).
 
-## Requirements
+### Code layout
 
-- Docker Desktop (Windows or macOS) or Docker Engine on Linux, with Docker Compose v2
-- At least 8 GB of RAM available to Docker and about 6 GB of free disk space
-- Internet access for the first build only (base image, Python packages, YOLO weights)
+```
+app/
+├── main.py            application factory, token enforcement
+├── worker.py          queue worker, preloads the models
+├── api/               routes, auth endpoint, health probes, error handlers, request logging
+├── schemas/           request validation and response shaping
+├── services/          job queue, storage, detection/tracking pipeline, line counting, background task
+└── core/              settings, security (JWT, hashing), rate limiting, logging, errors
+tests/                 unit and API tests (pytest)
+scripts/               weights download, password hashing, local run, failure tests
+loadtest/              Locust test
+docs/                  screenshots and load test results
+```
+
+### Design note: Flask instead of FastAPI
+
+The suggested stack is FastAPI with Pydantic. This project uses Flask because the code follows a no-type-annotation rule, and FastAPI and Pydantic depend on annotations to parse requests. The Pydantic schemas are replaced by plain validation functions in `app/schemas/`, and `pydantic-settings` by the `Settings` class in `app/core/config.py`. FastAPI's generated Swagger page is not available (see [Limitations](#limitations)); every endpoint is documented below with curl examples.
 
 ## Quick start
+
+Requirements: Docker with Docker Compose v2, about 8 GB of RAM available to Docker, and about 6 GB of disk space. Internet access is needed for the first build only.
 
 ```bash
 git clone https://github.com/Yazan-Ashour/video-counting-service.git
@@ -43,44 +68,104 @@ cd video-counting-service
 docker compose up --build
 ```
 
-The first build takes about 5 to 15 minutes. When the logs show gunicorn listening on port 8000 and the worker waiting for jobs, the service is ready:
+PowerShell: `Copy-Item .env.example .env`
+
+The first build takes 5 to 15 minutes. When the logs show gunicorn listening and the worker waiting for jobs, check the service:
 
 ```bash
 curl http://127.0.0.1:8000/ready
 ```
 
-Expected output: `{"status":"ready"}`
+Expected: `{"status":"ready"}`. After the first build, `docker compose up` starts the service with no internet.
 
-After the first build, the service starts with `docker compose up`, with no internet needed.
+The service starts with the demo credentials from .env.example: user admin, password demo-password-123. These are public and for local testing only. To use your own, create .env (see Authentication); its values override the defaults
 
-> **Windows note:** on Docker Desktop for Windows, `localhost` may hang because of IPv6 port forwarding. Use `127.0.0.1` as shown in every example. In PowerShell, use `curl.exe` instead of `curl`.
+> **Windows:** use `127.0.0.1`, not `localhost`, which can hang on Docker Desktop because of IPv6 forwarding. In PowerShell use `curl.exe`, and use `Copy-Item` instead of `cp`.
 
-Stop the service with `docker compose down`. Add `-v` to also delete stored jobs and the Redis data.
+Stop with `docker compose down`. Add `-v` to also delete stored jobs and Redis data.
 
-## Using the API
+## Authentication
 
-Submit a video, poll the job, then download the results.
+Every `/api/v1` endpoint requires a bearer token. `/health` and `/ready` are public.
+
+The user comes from environment variables. The password is stored only as a salted scrypt hash (Werkzeug), and tokens are signed HS256 JWTs with an expiry. Wrong credentials, a missing token, an invalid token and an expired token all return `401` with different codes.
+
+Set your own credentials:
 
 ```bash
-curl -F "file=@street.mp4" -F "line=0,0.6,1,0.6" http://127.0.0.1:8000/v1/jobs/video
+docker compose run --rm --no-deps api python -m scripts.hash_password
+```
+
+The script asks for a password and prints two lines. Put them in `.env`, keeping the single quotes around the hash, because Compose treats `$` as a variable otherwise:
+
+```
+AUTH_PASSWORD_HASH='scrypt:32768:8:1$...'
+JWT_SECRET=<64 random hex characters>
+```
+
+Then restart the API: `docker compose up -d --force-recreate api`. `.env` is excluded from git and from the image.
+
+## API
+
+All paths are under `/api/v1` except the probes. Errors always have the form `{"error": {"code": "...", "message": "..."}}`.
+
+| Method | Path | Auth | Description | Success |
+|---|---|---|---|---|
+| `GET` | `/health` | no | Liveness | `200` |
+| `GET` | `/ready` | no | Readiness: Redis reachable, model weights present in the API container | `200` / `503` |
+| `POST` | `/api/v1/auth/token` | no | Exchange credentials for a JWT | `200` |
+| `POST` | `/api/v1/jobs` | yes | Submit a video | `202` |
+| `GET` | `/api/v1/jobs/{id}` | yes | Status, progress, summary | `200` |
+| `GET` | `/api/v1/jobs/{id}/result` | yes | Full count report (JSON) | `200` |
+| `GET` | `/api/v1/jobs/{id}/result.csv` | yes | Count report (CSV) | `200` |
+| `GET` | `/api/v1/jobs/{id}/video` | yes | Annotated video (MP4, H.264) | `200` |
+
+### Examples (PowerShell, `curl.exe`)
+
+**Get a token**
+
+```powershell
+$response = curl.exe -s -X POST -d "username=admin&password=demo-password-123" http://127.0.0.1:8000/api/v1/auth/token
+$token = ($response | ConvertFrom-Json).access_token
 ```
 
 ```json
-{"job_id": "9caf80d5c8664e4fa711eea0ab8edf32", "status": "queued"}
+{"access_token": "eyJhbGciOi...", "token_type": "bearer", "expires_in": 3600}
 ```
 
-```bash
-curl http://127.0.0.1:8000/v1/jobs/<job_id>
+The body can also be JSON: `{"username": "...", "password": "..."}` with `Content-Type: application/json`.
+
+**Submit a video**
+
+```powershell
+curl.exe -F "file=@samples/load.mp4" -F "line=0,0.6,1,0.6" -H "Authorization: Bearer $token" http://127.0.0.1:8000/api/v1/jobs
+```
+
+```json
+{"job_id": "2ebeb46629654a93858ce1197c5a41cb", "status": "pending"}
+```
+
+| Field | Required | Default | Description |
+|---|---|---|---|
+| `file` | yes | none | `.mp4`, `.avi`, `.mov` or `.mkv` |
+| `line` | no | `0,0.5,1,0.5` | Normalized `x1,y1,x2,y2`, each from 0 to 1 |
+| `model` | no | `yolov8n` | `yolov8n` (faster) or `yolov8s` (more accurate) |
+| `confidence` | no | `0.35` | Detection threshold, between 0 and 1 |
+
+**Poll a job** (`pending`, then `processing`, then `completed` or `failed`)
+
+```powershell
+curl.exe -H "Authorization: Bearer $token" http://127.0.0.1:8000/api/v1/jobs/<job_id>
 ```
 
 ```json
 {
-  "job_id": "9caf80d5c8664e4fa711eea0ab8edf32",
-  "status": "finished",
+  "job_id": "2ebeb46629654a93858ce1197c5a41cb",
+  "status": "completed",
   "progress": 1.0,
   "error": null,
-  "result": {
-    "processing": {"fps": 17.08, "seconds": 35.25},
+  "summary": {
+    "processing": {"fps": 17.46, "seconds": 34.49},
     "totals": {
       "person": {"in": 1, "out": 0},
       "bicycle": {"in": 1, "out": 0},
@@ -91,358 +176,297 @@ curl http://127.0.0.1:8000/v1/jobs/<job_id>
     }
   },
   "links": {
-    "video": "/v1/jobs/<job_id>/video",
-    "report_json": "/v1/jobs/<job_id>/report.json",
-    "report_csv": "/v1/jobs/<job_id>/report.csv"
+    "video": "/api/v1/jobs/<job_id>/video",
+    "result": "/api/v1/jobs/<job_id>/result",
+    "result_csv": "/api/v1/jobs/<job_id>/result.csv"
   }
 }
 ```
 
-```bash
-curl -o annotated.mp4 http://127.0.0.1:8000/v1/jobs/<job_id>/video
-curl -o report.csv    http://127.0.0.1:8000/v1/jobs/<job_id>/report.csv
-curl -o report.json   http://127.0.0.1:8000/v1/jobs/<job_id>/report.json
+A failed job has `"status": "failed"` and an `error` object, for example `{"code": "invalid_video", "message": "The video is truncated or corrupt"}`.
+
+**Download the results**
+
+```powershell
+curl.exe -H "Authorization: Bearer $token" http://127.0.0.1:8000/api/v1/jobs/<job_id>/result
+curl.exe -H "Authorization: Bearer $token" -o report.csv http://127.0.0.1:8000/api/v1/jobs/<job_id>/result.csv
+curl.exe -H "Authorization: Bearer $token" -o annotated.mp4 http://127.0.0.1:8000/api/v1/jobs/<job_id>/video
 ```
 
-### Endpoints
+The result contains `totals` and an `events` list with one entry per counted object:
 
-| Method | Path | Description | Success |
-|---|---|---|---|
-| `GET` | `/health` | Liveness probe | `200` |
-| `GET` | `/ready` | Readiness: Redis reachable and model weights present in the API container | `200`, or `503` |
-| `POST` | `/v1/jobs/video` | Submit a video for processing | `202` |
-| `GET` | `/v1/jobs/{job_id}` | Job status, progress, result | `200` |
-| `GET` | `/v1/jobs/{job_id}/video` | Annotated video (MP4, H.264) | `200` |
-| `GET` | `/v1/jobs/{job_id}/report.json` | Full report | `200` |
-| `GET` | `/v1/jobs/{job_id}/report.csv` | One row per counted object | `200` |
+```json
+{"track_id": 1, "class": "car", "direction": "in", "time_seconds": 1.72}
+```
 
-### `POST /v1/jobs/video` parameters
+**Probes**
 
-Multipart form data:
+```powershell
+curl.exe http://127.0.0.1:8000/health
+curl.exe http://127.0.0.1:8000/ready
+```
 
-| Field | Required | Default | Description |
-|---|---|---|---|
-| `file` | yes | none | Video file: `.mp4`, `.avi`, `.mov` or `.mkv` |
-| `line` | no | `0,0.5,1,0.5` | Counting line as normalized `x1,y1,x2,y2`, each from 0 to 1 |
-| `model` | no | `yolov8n` | `yolov8n` (faster) or `yolov8s` (more accurate) |
-| `confidence` | no | `0.35` | Detection confidence threshold, between 0 and 1 |
-
-### Job status
-
-`queued` then `started` then `finished` or `failed`. While `started`, `progress` goes from 0 to 1. A failed job has an `error` object with a `code` and a `message`.
+In bash, the same commands work with `curl`; copy the token from the login response into `TOKEN=...` and use `-H "Authorization: Bearer $TOKEN"`.
 
 ### Error codes
 
-All errors use the same body: `{"error": {"code": "...", "message": "..."}}`
-
 | HTTP | Code | Cause |
 |---|---|---|
-| 400 | `missing_file` | No `file` field in the request |
+| 400 | `missing_file` | No `file` field |
 | 400 | `empty_file` | The uploaded file is empty |
-| 400 | `unsupported_format` | Extension is not `.mp4`, `.avi`, `.mov` or `.mkv` |
-| 400 | `invalid_line` | Line is not four numbers in 0 to 1, or its two points are identical |
-| 400 | `invalid_model` | Model is not `yolov8n` or `yolov8s` |
-| 400 | `invalid_confidence` | Confidence is not a number between 0 and 1 |
+| 400 | `unsupported_format` | Extension not allowed |
+| 401 | `missing_token` | No bearer token on a protected endpoint |
+| 401 | `invalid_token` | Malformed, tampered or wrongly signed token |
+| 401 | `token_expired` | The token has expired |
+| 401 | `invalid_credentials` | Wrong username or password |
 | 404 | `job_not_found` | Unknown job ID |
 | 404 | `artifact_expired` | The result file no longer exists |
-| 409 | `job_not_finished` | Result requested before the job finished successfully |
+| 404 | `not_found` | Unknown route |
+| 409 | `job_not_finished` | Result requested before the job completed |
 | 413 | `request_entity_too_large` | Upload exceeds `MAX_UPLOAD_MB` |
-| 503 | `queue_unavailable` | Redis is not reachable |
-| 503 | `models_missing` | `/ready` found missing weights in the API container |
+| 422 | `invalid_line` | Line is not four numbers in 0 to 1, or its points are identical |
+| 422 | `invalid_model` | Model not in `ALLOWED_MODELS` |
+| 422 | `invalid_confidence` | Not a number between 0 and 1 |
+| 422 | `invalid_credentials_format` | Login without username and password |
+| 429 | `too_many_requests` | Rate limit exceeded (`Retry-After` header is set) |
 | 500 | `internal_error` | Unexpected server error |
+| 503 | `queue_unavailable` | Redis is unreachable |
+| 503 | `models_missing` | `/ready`: weights missing in the API container |
 
-Error codes inside a failed job (`error.code` in the job status):
+Error codes of a failed job (`error.code` in the job status): `invalid_video` (corrupt, truncated, unreadable or too long), `model_unavailable` (weights missing or not loadable), `processing_failed` (unexpected error), `job_failed` (failed or timed out without details).
 
-| Code | Cause |
-|---|---|
-| `invalid_video` | Corrupt, truncated or unreadable video, or longer than `MAX_VIDEO_SECONDS` |
-| `model_unavailable` | The model weights are missing or cannot be loaded |
-| `processing_failed` | Unexpected error during processing |
-| `job_failed` | The job failed or timed out without a specific error |
+Rate limit responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` headers.
 
 ## Setting the counting line
 
-The line is given as normalized coordinates, `x1,y1,x2,y2`, where `0,0` is the top-left corner and `1,1` is the bottom-right corner. Normalized values mean the same request works for any resolution.
+The line is given as normalized coordinates `x1,y1,x2,y2`, where `0,0` is the top-left corner and `1,1` the bottom-right. The same request works for any resolution.
 
-To place the line on a new video:
-
-1. Open a frame of the video in any image viewer and note the pixel position of the line's two end points.
-2. Divide each x by the video width, and each y by the video height.
+1. Open a frame of the video and note the pixel position of the line's end points.
+2. Divide each x by the video width and each y by the video height.
 3. Pass the four values as `line`.
-
-Examples:
 
 | Line | Value |
 |---|---|
 | Horizontal line at 60% of the height | `0,0.6,1,0.6` |
 | Vertical line in the middle | `0.5,0,0.5,1` |
-| Horizontal line limited to the left half | `0,0.6,0.5,0.6` |
+| Horizontal line over the left half only | `0,0.6,0.5,0.6` |
 
-**Direction rule:** walk from the first point to the second point, as seen on screen. Crossing toward your right-hand side counts as `in`, and crossing toward your left-hand side counts as `out`. For `0,0.6,1,0.6` (left to right), `in` means moving down the image. To invert the directions, swap the two points (`1,0.6,0,0.6`).
+**Direction rule:** walk from the first point to the second point as seen on screen. Crossing toward your right-hand side is `in`, toward your left-hand side is `out`. For `0,0.6,1,0.6`, `in` means moving down the image. Swap the two points to invert the directions.
 
-**Where counting happens:** the anchor of each object is the bottom-center of its box, so a line placed at foot or wheel level works best. Use `scripts/run_local.py` to test a line quickly (see Development).
+The anchor of each object is the bottom-center of its box, so a line at foot or wheel level works best. To test a line without Docker: `python -m scripts.run_local samples/street.mp4 --line 0,0.6,1,0.6` (needs Python 3.11, ffmpeg and the packages from `requirements.txt`; set `MODELS_DIR` to a folder with the weights).
 
-### How double counting is prevented
-
-- Each track ID is counted at most once.
-- A dead band of 4 pixels around the line ignores jitter, so an object that stops on the line or oscillates across it is not counted repeatedly.
-- A crossing is only counted when the object passes within the line segment, not on its extension.
-- Only a change from one side of the line to the other counts. An object first seen already on one side is not counted.
+**Double counting is prevented by:** counting each track ID at most once; a 4-pixel dead band around the line that ignores jitter; counting only crossings inside the line segment; and counting only a change from one side to the other, so an object first seen already on one side is not counted.
 
 ## Configuration
 
-Set variables in the shell before `docker compose up`, or edit the `environment:` block of `docker-compose.yml`.
+Values come from environment variables, read once in `app/core/config.py`. Copy `.env.example` to `.env` to change them. Without a value, the default applies, except the three secrets marked required.
 
 | Variable | Default | Description |
 |---|---|---|
-| `MAX_UPLOAD_MB` | `200` | Maximum upload size in MB |
-| `MAX_VIDEO_SECONDS` | `300` | Maximum video duration in seconds |
-| `OMP_NUM_THREADS` | `2` | Thread hint passed to the worker and API containers |
-
-Values that are not passed through `docker-compose.yml` by default (add them under `environment:` to override):
-
-| Variable | Default | Description |
-|---|---|---|
-| `DEFAULT_MODEL` | `yolov8n` | Model used when none is given |
-| `DEFAULT_CONFIDENCE` | `0.35` | Confidence used when none is given |
+| `AUTH_USERNAME` | `admin` | The API user |
+| `AUTH_PASSWORD_HASH` | required | scrypt hash of the password |
+| `JWT_SECRET` | required | Signing key, at least 32 characters |
+| `JWT_EXPIRE_MINUTES` | `60` | Token lifetime |
+| `RATE_LIMIT_DEFAULT` | `300 per minute` | Limit per user (per IP before login) |
+| `RATE_LIMIT_LOGIN` | `10 per minute` | Limit on `/auth/token` |
+| `RATE_LIMIT_STORAGE_URI` | `REDIS_URL` | Where limit counters are kept |
+| `REDIS_URL` | `redis://redis:6379/0` | Queue and state backend |
+| `DATA_DIR` | `/data` | Uploaded videos and results |
+| `MODELS_DIR` | `/models` | YOLO weights |
+| `QUEUE_NAME` | `video` | Job queue name |
+| `ALLOWED_MODELS` | `yolov8n,yolov8s` | Models clients may request |
+| `DEFAULT_MODEL` | `yolov8n` | Model when none is given |
+| `DEFAULT_CONFIDENCE` | `0.35` | Confidence when none is given |
+| `DEFAULT_LINE` | `0,0.5,1,0.5` | Line when none is given |
+| `ALLOWED_EXTENSIONS` | `.mp4,.avi,.mov,.mkv` | Accepted file types |
+| `MAX_UPLOAD_MB` | `200` | Maximum upload size |
+| `MAX_VIDEO_SECONDS` | `300` | Maximum video duration |
 | `JOB_TIMEOUT_SECONDS` | `1800` | A job is stopped after this time |
-| `RESULT_TTL_SECONDS` | `86400` | How long Redis keeps job state and results |
+| `RESULT_TTL_SECONDS` | `86400` | How long Redis keeps job state |
+| `TRAIL_LENGTH` | `30` | Points in each movement trail |
+| `PROGRESS_EVERY` | `25` | Frames between progress updates |
+| `DEAD_BAND_PIXELS` | `4.0` | Jitter band around the line |
+| `LOG_LEVEL` | `INFO` | Logging level |
+| `OMP_NUM_THREADS` | `2` | Thread hint for the containers |
 
-Example (PowerShell):
+Scale the workers with `docker compose up -d --scale worker=2`.
 
-```powershell
-$env:MAX_VIDEO_SECONDS=120
-docker compose up -d --force-recreate worker
+## Observability
+
+Every request writes one JSON line to stdout, and the worker logs in JSON too:
+
+```json
+{"time": "2026-12-02T21:19:32.863268+00:00", "level": "INFO", "logger": "app.request", "message": "request", "request_id": "aff80f1b02354d7da1c83b96d8da75cb", "user": "admin", "method": "POST", "endpoint": "/api/v1/auth/token", "status": 200, "duration_ms": 107.82}
 ```
 
-Scale the number of workers:
+- A request ID is created for every request and returned in the `X-Request-ID` header. A client-supplied `X-Request-ID` is reused.
+- `endpoint` is the route template (`/api/v1/jobs/<job_id>`), and `user` is the token subject.
+- Headers, bodies, tokens and passwords are never logged. A check after a wrong-password login and a successful login found no password, token or `eyJ` string in the logs.
+- `GET /health` is liveness. `GET /ready` checks Redis and the model weights.
+
+View logs with `docker compose logs api` and `docker compose logs worker`.
+
+## Testing
+
+Unit and API tests use pytest and Flask's test client. The queue is replaced by fakes, so no Redis, Docker or model is needed.
 
 ```bash
-docker compose up -d --scale worker=2
+pip install Flask Flask-Limiter PyJWT redis rq pytest
+python -m pytest -v
 ```
 
-## Verifying offline operation
+Result: **82 passed in 4.7 s**. They cover line-crossing logic (direction, jitter, once-only counting, outside-segment crossings), request validation, password hashing, JWT creation, tampering and expiry, login, 401 and 429 cases, invalid input, status mapping, 404/409/413 and the health probes.
 
-The requirement is that the service runs with no internet after the build. Two checks prove it.
+An end-to-end script runs against the running service:
 
-**1. The service works with no network**
+```bash
+pip install requests
+python scripts/failure_tests.py --video samples/short.mp4
+```
 
-1. Build once: `docker compose up --build`, then `docker compose down`.
-2. Disconnect Wi-Fi or unplug the network cable.
-3. Start the service without `--build`: `docker compose up`.
-4. Submit a video and confirm the job reaches `finished`.
+It sends 12 bad inputs (two without a valid token, ten invalid requests or files), checks `/health` after each, and then submits a valid job to prove the worker survived. Result: **13 of 13 passed**.
 
-**2. The worker is isolated by design**
+| Case | Result |
+|---|---|
+| No token, invalid token | `401` `missing_token`, `invalid_token` |
+| Missing file, empty file, wrong extension | `400` `missing_file`, `empty_file`, `unsupported_format` |
+| Bad line, identical line points, unknown model, bad confidence | `422` `invalid_line`, `invalid_model`, `invalid_confidence` |
+| Text or random bytes renamed to `.mp4`, truncated video | Job `failed`: `invalid_video` |
+| Valid job after all failures | Job `completed` |
 
-With the internet connected, run the same request from the worker and from the API:
+Checked by hand: oversized upload (`MAX_UPLOAD_MB=1`) gives `413`; a 20 s video with `MAX_VIDEO_SECONDS=10` fails the job with `invalid_video`; deleted model weights fail the job with `model_unavailable` while other jobs are unaffected; eleven wrong logins in one minute give `429`. After every case `/health` stayed `ok`.
+
+Screenshots: `docs/failure-tests.png`, `docs/413-response.png`.
+
+## Load test
+
+Tool: Locust 2.47.0, `loadtest/locustfile.py`. Machine: AMD Ryzen 7 5800H (8 cores, 16 threads), Docker Desktop 4.53 on Windows with the WSL 2 backend (the containers see 16 CPUs and 7.4 GB RAM), one worker, `yolov8n`, CPU only.
+
+### API load: 10 and 50 concurrent users
+
+Each simulated user shares one token and repeats a weighted mix of requests with 0.5 to 1.5 s between them:
+
+| Task | Weight |
+|---|---|
+| `GET /api/v1/jobs/{id}` (a completed job) | 10 |
+| `GET /api/v1/jobs/{id}/result` | 3 |
+| `GET /health` | 3 |
+| `POST /api/v1/jobs` (a 1-second clip, so the real queue and worker are exercised) | 1 |
+
+Each scenario ran 3 minutes. The default rate limit was raised to 100000 per minute for the test, because all users share one token. Normal operation uses `300 per minute`.
+
+| Scenario | Requests | Failures | Requests/s | p50 (ms) | p95 (ms) |
+|---|---|---|---|---|---|
+| 10 users | 1,719 | 0 (0%) | 9.6 | 7 | 16 |
+| 50 users | 8,424 | 0 (0%) | 47.1 | 7 | 19 |
+
+Per endpoint, p50 / p95 in ms:
+
+| Endpoint | 10 users | 50 users |
+|---|---|---|
+| `GET /api/v1/jobs/{id}` | 7 / 12 | 8 / 15 |
+| `GET /api/v1/jobs/{id}/result` | 7 / 13 | 8 / 15 |
+| `GET /health` | 5 / 7 | 5 / 9 |
+| `POST /api/v1/jobs` | 19 / 36 | 19 / 38 |
+
+Requests per second is set by the number of users and their think time, so it shows the load the API handled, not its limit.
+
+### CPU and RAM (`docker stats`, across both scenarios)
+
+| Container | CPU | RAM |
+|---|---|---|
+| api | 4% to 33% | 106 to 108 MiB |
+| worker | 495% to 740% | 639 MiB to 1.56 GiB |
+| redis | 1% to 3% | about 9 MiB |
+
+Screenshot of the `docker stats` output and raw Locust results: `docs/loadtest-api/`.
+
+### Bottleneck
+
+The bottleneck is the **worker**. The API stays below 40 ms at p95 at both load levels while using at most one third of a core, but the worker runs at 500% to 740% CPU doing YOLO inference. Jobs are accepted much faster (509 submissions in the 50-user run) than one worker can process them (about 3 to 4 s per 1-second clip), so they wait in the queue. The queue has no upper limit, and each queued job keeps its upload on disk. Queue depth was not measured.
+
+### Proposed improvement (not implemented)
+
+Add admission control: reject new jobs with `503 queue_full` when the queue length exceeds a configured limit, and delete old job folders on a schedule. This keeps latency and disk use bounded under overload instead of accepting work that cannot be finished. For more throughput, the measured option is more workers, but on this 8-core machine they compete for the same cores (see below); a smaller inference size (`imgsz=480`), skipping frames, an ONNX/OpenVINO export or GPU workers would raise capacity per core.
+
+### Video throughput and the second worker
+
+Measured earlier, before authentication and model preloading were added, with a 10 s clip (1920x1080, 59.94 fps, 602 frames) and users who upload a video and wait for the result. One job on an idle service took 35.25 s at 17.08 FPS.
+
+| Users | Workers | POST p50 / p95 (ms) | GET status p50 / p95 (ms) | Turnaround p50 / p95 (s) | Jobs finished | Failures |
+|---|---|---|---|---|---|---|
+| 1 | 1 | 56 / 80 | 5 / 12 | 34 / 40 | 4 in 3 min | 0 |
+| 2 | 1 | 80 / 98 | 5 / 10 | 71 / 73 | 6 in 4 min | 0 |
+| 4 | 1 | 68 / 100 | 5 / 9 | 131 / 131 | 8 in 5 min | 0 |
+| 4 | 2 | 110 / 190 | 7 / 17 | 117 / 119 | 10 in 5 min | 0 |
+
+Turnaround grows by about 35 s per queued job, so throughput stays near 1.6 jobs/min however many users submit. A second worker raised throughput from 1.6 to 2.0 jobs/min (about 25%) and lowered turnaround at 4 users from 131 s to 117 s (about 11%). The gain is small because one worker already uses 6 to 11 of the 16 logical CPUs and the machine has only 8 physical cores. With only 4 to 10 finished jobs per run, p95 turnaround is effectively the maximum.
+
+That first load test found 2 failures in 98 requests (`RemoteDisconnected`): gunicorn closed idle keep-alive connections after 2 s while the client polled every 2 s. Setting `--keep-alive 75` fixed it, and all later runs had 0 failures.
+
+### Reproduce
+
+```bash
+pip install locust==2.47.0
+ffmpeg -i samples/short.mp4 -t 1 -an -c:v libx264 -pix_fmt yuv420p samples/tiny.mp4
+# in .env: RATE_LIMIT_DEFAULT=100000 per minute, then: docker compose up -d --force-recreate api
+LOADTEST_VIDEO=samples/tiny.mp4 locust -f loadtest/locustfile.py --headless \
+  -u 50 -r 10 -t 3m --host http://127.0.0.1:8000 --csv results/api_u50
+```
+
+Between runs clear the backlog: `docker compose exec redis redis-cli flushall` and `docker compose restart worker`. Restore `RATE_LIMIT_DEFAULT` afterwards.
+
+## Offline operation
+
+Model weights are downloaded while the image is built, and `YOLO_OFFLINE=1` and `YOLO_AUTOINSTALL=false` stop Ultralytics from downloading anything at runtime. The worker loads the models once at startup.
+
+**1. The service works with no network.** Build once with `docker compose up --build`, then `docker compose down`. Disconnect the network, run `docker compose up` (no `--build`), submit a video and confirm the job completes.
+
+**2. The worker is isolated by design.** With the network connected:
 
 ```bash
 docker compose exec worker python -c "import urllib.request; urllib.request.urlopen('https://example.com', timeout=5)"
 docker compose exec api    python -c "import urllib.request; print(urllib.request.urlopen('https://example.com', timeout=5).status)"
 ```
 
-The worker fails with `URLError: Temporary failure in name resolution`, and the API prints `200`. Weights are copied into the image at build time, and `YOLO_OFFLINE=1` and `YOLO_AUTOINSTALL=false` stop Ultralytics from trying to download anything at runtime.
+The worker fails with `URLError: Temporary failure in name resolution`, and the API prints `200`.
 
-Evidence from the test run:
-
-- `docs\offline-job-finished.png`: a job finished with the network disconnected
-- `docs\worker-no-internet-1.png` and `docs/worker-no-internet-2.png`: the worker fails while the API returns `200`
-
-## Failure handling
-
-Any error fails only the job (or is rejected with a 4xx), the service stays up, and the next valid job succeeds. The automated check is `scripts/failure_tests.py`:
-
-```bash
-pip install requests
-python scripts/failure_tests.py --video samples/short.mp4 --url http://127.0.0.1:8000
-```
-
-It sends 10 invalid inputs, checks `/health` after each one, and then submits a valid job to prove the worker survived. Result of the test run: **11 of 11 cases passed**.
-
-| Case | Result |
-|---|---|
-| Missing file | `400` `missing_file` |
-| Empty file | `400` `empty_file` |
-| Wrong extension (`.txt`) | `400` `unsupported_format` |
-| Line out of range | `400` `invalid_line` |
-| Line with identical points | `400` `invalid_line` |
-| Unknown model | `400` `invalid_model` |
-| Confidence out of range | `400` `invalid_confidence` |
-| Text file renamed to `.mp4` | Job `failed`: `invalid_video` |
-| Random bytes renamed to `.mp4` | Job `failed`: `invalid_video` |
-| Truncated video | Job `failed`: `invalid_video` |
-| Valid job after all failures | Job `finished` |
-
-Cases tested by hand:
-
-| Case | How it was tested | Result |
-|---|---|---|
-| Upload over the size limit | `MAX_UPLOAD_MB=1`, upload a larger file | `413` `request_entity_too_large` |
-| Video over the duration limit | `MAX_VIDEO_SECONDS=10`, submit a 20 s video | Job `failed`: `invalid_video`, "exceeds the 10 second limit" |
-| Model weights deleted | `docker compose exec worker rm /models/yolov8n.pt` | Job `failed`: `model_unavailable`, other jobs unaffected |
-
-After every case, `/health` returned `ok`. Screenshots: `docs/failure-tests.png` and `docs/413-response.png`.
-
-## Load test
-
-### Setup
-
-| Item | Value |
-|---|---|
-| Machine | AMD Ryzen 7 5800H, 8 cores, 16 logical processors |
-| Docker | Docker Desktop 4.53 on Windows, WSL 2 backend. Containers see 16 CPUs and 7.4 GB of RAM |
-| Model | `yolov8n`, confidence 0.35, CPU only |
-| Test video | 10 s clip, 1920x1080, 59.94 fps, 602 frames |
-| Tool | Locust 2.47.0, `loadtest/locustfile.py` |
-| Behavior of each simulated user | Upload the video, poll the job every 2 s until it finishes, repeat |
-
-A single job on an idle service takes **35.25 s at 17.08 FPS**, so one worker can finish at most about 1.7 jobs per minute.
-
-### Results
-
-| Users | Workers | POST p50 / p95 (ms) | GET status p50 / p95 (ms) | Job turnaround p50 / p95 (s) | Jobs finished | Jobs/min | Failures |
-|---|---|---|---|---|---|---|---|
-| 1 | 1 | 56 / 80 | 5 / 12 | 34 / 40 | 4 in 3 min | 1.3 | 0 |
-| 2 | 1 | 80 / 98 | 5 / 10 | 71 / 73 | 6 in 4 min | 1.5 | 0 |
-| 4 | 1 | 68 / 100 | 5 / 9 | 131 / 131 | 8 in 5 min | 1.6 | 0 |
-| 4 | 2 | 110 / 190 | 7 / 17 | 117 / 119 | 10 in 5 min | 2.0 | 0 |
-
-Notes on reading the table:
-
-- Percentiles are the approximate values printed by Locust. With only 4 to 10 finished jobs per run, the p95 turnaround is effectively the maximum.
-- Jobs/min is jobs finished inside the run window divided by its length. Jobs still running when the window closed are not counted, so it slightly underestimates throughput.
-- A run with 8 users was skipped because of the project deadline.
-- Raw Locust output is in `docs/loadtest/`.
-
-### Resource use during the runs (`docker stats`)
-
-| Run | Worker CPU | API CPU | Redis CPU |
-|---|---|---|---|
-| 1 worker | 640% to 1085% | 0.3% to 28% | 0.5% to 4% |
-| 2 workers | about 650% each (about 1300% total) | 0.2% | 0.7% |
-
-Screenshots: `docs/docker-stats-1-worker.png` and `docs/docker-stats-2-workers.png`.
-
-### Bottleneck
-
-The bottleneck is **CPU-bound YOLO inference in the worker**.
-
-- The API stays fast and flat at every load level: POST p95 is under 200 ms and GET p95 is under 20 ms, even while the worker is fully busy.
-- Turnaround grows by about 35 s per queued job (34 s, 71 s, 131 s for 1, 2 and 4 users). That is the processing time of one job, so jobs wait in line.
-- Throughput does not grow with the number of users (1.3, 1.5, 1.6 jobs/min), so the single worker is saturated.
-- The worker runs at 640% to 1085% CPU while the API and Redis are nearly idle.
-
-### Measured improvement: second worker
-
-Running two workers (`docker compose up -d --scale worker=2`) at 4 users:
-
-| Metric | 1 worker | 2 workers | Change |
-|---|---|---|---|
-| Turnaround p50 | 131 s | 117 s | 11% lower |
-| Throughput | 1.6 jobs/min | 2.0 jobs/min | 25% higher |
-
-The gain is much smaller than 2x because each worker already uses about 6.5 of the 16 logical CPUs, and the machine has only 8 physical cores. Two workers compete for the same cores, so each job runs slower. Adding workers helps only while there are spare cores. The reason each worker uses so many cores (PyTorch, OpenCV and ffmpeg threads) was not investigated, and `OMP_NUM_THREADS=2` did not limit it.
-
-### Problem found by the load test
-
-The first run showed 2 failures out of 98 requests (`RemoteDisconnected`). Gunicorn closes idle keep-alive connections after 2 seconds, and the test polls every 2 seconds, so a request sometimes reused a connection the server was closing. The fix was `--keep-alive 75` in the Dockerfile. After the fix, all four runs had 0 failures.
-
-### Possible improvements (not measured)
-
-| Idea | Expected effect |
-|---|---|
-| Lower the inference size (`imgsz=480`) | Less compute per frame, so fewer cores per job |
-| Process every 2nd frame | About half the compute, with some loss of tracking accuracy |
-| Export the model to ONNX or OpenVINO | Faster CPU inference |
-| Limit CPUs per worker (`cpus:` in compose) | Predictable scaling with several workers |
-| Run workers on GPU machines | Large speedup |
-| Load the model once per worker, not once per job | Saves the model loading time on every job |
-
-### Reproducing the load test
-
-```bash
-pip install locust==2.47.0
-ffmpeg -i samples/short.mp4 -t 10 -c copy samples/load.mp4
-LOADTEST_VIDEO=samples/load.mp4 locust -f loadtest/locustfile.py --headless \
-  -u 4 -r 1 -t 5m --host http://127.0.0.1:8000 --csv results/u4_w1
-```
-
-PowerShell: set the video first with `$env:LOADTEST_VIDEO="samples/load.mp4"`. Wait until the queue is empty before each run: `docker compose exec redis redis-cli llen rq:queue:video` must print `0`.
-
-## Development
-
-Run the pipeline on one local video without Docker or Redis. This needs Python 3.11, ffmpeg and the packages in `requirements.txt` (plus `torch` and `torchvision` from the CPU index):
-
-```bash
-python scripts/download_weights.py models yolov8n yolov8s
-MODELS_DIR=models PYTHONPATH=. python scripts/run_local.py samples/street.mp4 --line 0,0.6,1,0.6
-```
-
-PowerShell:
-
-```powershell
-$env:MODELS_DIR="models"; $env:PYTHONPATH="."
-python scripts\run_local.py samples\street.mp4 --line 0,0.6,1,0.6
-```
-
-The output (`annotated.mp4`, `report.json`, `report.csv`) is written to `results/local/`.
-
-### Project layout
-
-```
-.
-├── docker-compose.yml
-├── Dockerfile
-├── requirements.txt
-├── app/
-│   ├── api.py          HTTP API
-│   ├── worker.py       queue worker
-│   ├── jobs.py         job entry point, error mapping
-│   ├── processor.py    detection, tracking, annotation
-│   ├── counting.py     line-crossing logic
-│   ├── storage.py      file layout and report writers
-│   ├── config.py       environment configuration
-│   ├── errors.py       pipeline exceptions
-│   └── tracker.yaml    ByteTrack settings
-├── scripts/            weights download, local run, failure tests
-├── loadtest/           Locust test
-└── docs/               screenshots and load test results
-```
-
-### Sample videos
-
-The sample videos are not stored in this repository. Use any fixed-camera street, parking or entrance video of 30 seconds to 2 minutes. The videos used for testing were 1920x1080 at 59.94 fps.
+Evidence: `docs/offline-job-finished.png` (a job finished with the network disconnected), `docs/worker-no-internet-1.png` and `docs/worker-no-internet-2.png`.
 
 ## Limitations
 
-- **No authentication or rate limiting.** Put the service behind a reverse proxy or API gateway before exposing it.
-- **No automatic cleanup of job files.** `RESULT_TTL_SECONDS` expires job state in Redis, but the files in the `job-data` volume stay until deleted manually.
-- **ID switches and class flicker.** In crowded or occluded scenes a tracker can assign a new ID to the same object, which can cause a double count. A class that flickers between, for example, car and truck can also change the per-class totals.
-- **`/ready` checks the API's model files and Redis, not the worker's.** A worker that lost its weights still shows `ready`. The problem appears as a `model_unavailable` job error.
-- **A native crash inside OpenCV or PyTorch would kill the worker process.** Docker restarts it (`restart: unless-stopped`), but the job that was running stays stuck until its timeout.
-- **The upload size limit is enforced by Flask after the body is received.** A reverse proxy (for example nginx with `client_max_body_size`) would reject oversized uploads earlier.
-- **The model is loaded for every job**, which adds startup time to each one.
-- **CPU only.** Throughput is limited by the number of physical cores.
-- **One counting line per job.** Zone counting, dwell time and heatmaps are not implemented.
-- **Progress is reported only when the video reports its frame count.**
-- **Result retrieval requires the job to have finished successfully.**
+- **No Swagger page and no Pydantic schemas.** The service uses Flask without type annotations (see the design note). Validation is done by plain functions, and the API is documented in this README.
+- **One user, from environment variables.** There is no user database, registration or role-based access. Tokens cannot be revoked before they expire.
+- **No HTTPS and no reverse proxy.** Put Nginx or another proxy with TLS in front before exposing the service. A proxy also rejects oversized uploads earlier than Flask, which reads the body first.
+- **Rate limits are keyed by token subject**, so all clients sharing one account share one limit.
+- **Unbounded queue.** Overload is absorbed by the queue, not rejected (see the proposed improvement).
+- **No automatic cleanup of job files.** `RESULT_TTL_SECONDS` expires job state in Redis, but files in the `job-data` volume stay until deleted.
+- **Models are loaded at worker startup.** Weights deleted afterwards are not noticed until the worker restarts. If the weights are missing at startup, the worker logs a warning and jobs fail with `model_unavailable`.
+- **`/ready` checks Redis and the API container's own weights**, not the worker.
+- **A native crash in OpenCV or PyTorch would kill the worker process.** Docker restarts it, but the running job stays stuck until its timeout.
+- **ID switches and class flicker.** In crowded or occluded scenes the tracker can give an object a new ID, which can cause a double count, and a class that flickers (car or truck) can shift the per-class totals.
+- **CPU only.** Throughput is limited by the physical cores; a second worker on the same machine gives only a small gain.
+- **Worker logs are not tied to a request ID**, and one counting line is supported per job. Zone counting, dwell time and heatmaps are not implemented.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| `curl http://localhost:8000` hangs on Windows | Use `127.0.0.1` instead of `localhost` |
-| In PowerShell, `curl` fails | Use `curl.exe` |
-| Empty reply right after `docker compose up -d` | Gunicorn needs a few seconds to start. Wait 10 seconds and retry |
-| `/ready` returns `503` | Run `docker compose logs api`. Redis may still be starting, or weights are missing |
-| Job stays `queued` | Check that a worker is running with `docker compose ps` and `docker compose logs worker` |
-| Job `failed` with `invalid_video` | The file is corrupt, truncated or longer than `MAX_VIDEO_SECONDS`. Try re-encoding it with ffmpeg |
-| Counts are zero or look wrong | The line is not where objects cross. Test it with `scripts/run_local.py` and adjust `line` |
+| API container exits with `AUTH_PASSWORD_HASH is not set` or `JWT_SECRET must be...` | Create `.env` from `.env.example` (see Quick start) |
+| `localhost` hangs on Windows | Use `127.0.0.1` |
+| In PowerShell `curl` fails | Use `curl.exe` |
+| Login fails with `invalid_credentials_format` in PowerShell | Send form fields (`-d "username=...&password=..."`) instead of JSON, which PowerShell mangles |
+| `401 invalid_token` | The token expired or was copied wrongly. Log in again |
+| `429 too_many_requests` | Wait for the `Retry-After` seconds |
+| Empty reply right after `docker compose up -d` | Gunicorn needs a few seconds. Retry after 10 seconds |
+| `/ready` returns `503` | Run `docker compose logs api`. Redis may still be starting |
+| Job stays `pending` | Check `docker compose ps` and `docker compose logs worker` |
+| Job `failed` with `invalid_video` | The file is corrupt, truncated or longer than `MAX_VIDEO_SECONDS` |
+| Counts are zero or look wrong | The line is not where objects cross. Test it with `scripts.run_local` |
 | `in` and `out` are the wrong way round | Swap the two line points |
+| Image export error `parent snapshot ... does not exist` | Restart Docker Desktop and run the build again |
 | First build is very slow | Torch and the YOLO weights are large. Later builds reuse the cache |
-| Port 8000 already in use | Change the published port in `docker-compose.yml` (`"8000:8000"`) |
-| Upload of a very large file stalls on Docker Desktop for Windows | Lower the file size or test the limit with a small `MAX_UPLOAD_MB` |
 
 ## Technology
 
-Python 3.11, Flask, gunicorn, Redis, RQ, Ultralytics YOLOv8, ByteTrack, OpenCV, ffmpeg, Docker Compose, Locust.
+Python 3.11, Flask, gunicorn, Flask-Limiter, PyJWT, Redis, RQ, Ultralytics YOLOv8, ByteTrack, OpenCV, ffmpeg, Docker Compose, pytest, Locust.

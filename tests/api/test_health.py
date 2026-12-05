@@ -2,7 +2,12 @@
 
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from app.services import job_service, storage
+from app.core.config import settings
+from app.services import job_service
+
+
+def fake_status(workers, loaded):
+    return lambda: (workers, set(loaded))
 
 
 def test_health_is_public(client):
@@ -20,20 +25,31 @@ def test_supplied_request_id_is_echoed(client):
     assert response.headers["X-Request-ID"] == "trace-42"
 
 
-def test_ready_when_dependencies_are_available(client, monkeypatch):
+def test_ready_when_worker_and_models_are_available(client, monkeypatch):
     monkeypatch.setattr(job_service, "ping", lambda: None)
-    monkeypatch.setattr(storage, "missing_models", lambda: [])
+    monkeypatch.setattr(
+        job_service, "worker_status", fake_status(1, settings.allowed_models)
+    )
     response = client.get("/ready")
     assert response.status_code == 200
-    assert response.get_json() == {"status": "ready"}
+    assert response.get_json()["status"] == "ready"
+    assert response.get_json()["workers"] == 1
 
 
-def test_ready_reports_missing_models(client, monkeypatch):
+def test_ready_reports_no_worker(client, monkeypatch):
     monkeypatch.setattr(job_service, "ping", lambda: None)
-    monkeypatch.setattr(storage, "missing_models", lambda: ["yolov8n"])
+    monkeypatch.setattr(job_service, "worker_status", fake_status(0, []))
     response = client.get("/ready")
     assert response.status_code == 503
-    assert response.get_json()["error"]["code"] == "models_missing"
+    assert response.get_json()["error"]["code"] == "worker_unavailable"
+
+
+def test_ready_reports_models_not_loaded(client, monkeypatch):
+    monkeypatch.setattr(job_service, "ping", lambda: None)
+    monkeypatch.setattr(job_service, "worker_status", fake_status(1, ["yolov8n"]))
+    response = client.get("/ready")
+    assert response.status_code == 503
+    assert response.get_json()["error"]["code"] == "models_not_loaded"
 
 
 def test_ready_reports_unreachable_queue(client, monkeypatch):

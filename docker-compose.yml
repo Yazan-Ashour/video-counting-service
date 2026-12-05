@@ -2,8 +2,9 @@ x-app: &app
   image: video-counting-service:latest
   restart: unless-stopped
   env_file:
+    - .env.example
     - path: .env
-      required: false  
+      required: false
   environment:
     MAX_VIDEO_SECONDS: ${MAX_VIDEO_SECONDS:-300}
     MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
