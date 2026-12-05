@@ -12,6 +12,7 @@ from app.core.rate_limit import limiter
 from app.core.security import bearer_token, decode_token
 from app.api.middleware import register_request_logging
 from app.core.logging import configure_logging
+from app.api.docs import spec_bp, swagger_bp
 
 
 def require_token():
@@ -33,6 +34,8 @@ def create_app():
     limiter.init_app(app)
     api_v1.before_request(require_token)
     app.register_blueprint(health_bp)
+    app.register_blueprint(spec_bp)
+    app.register_blueprint(swagger_bp, url_prefix="/docs")    
     app.register_blueprint(auth_bp, url_prefix="/api/v1")
     app.register_blueprint(api_v1, url_prefix="/api/v1")
     limiter.exempt(health_bp)

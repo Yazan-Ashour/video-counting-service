@@ -7,3 +7,4 @@ lap==0.5.14
 numpy==2.4.6
 PyJWT==2.10.1
 Flask-Limiter==3.12
+flask-swagger-ui==5.36.0

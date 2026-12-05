@@ -1,0 +1,464 @@
+openapi: 3.0.3
+info:
+  title: Video Counting Service
+  version: 1.0.0
+  description: |
+    Detects people and vehicles in a video, tracks each object with a unique ID and
+    counts the objects that cross a user-defined line, per class and direction.
+
+    **Workflow:** get a token, submit a video (returns a job ID at once), poll the job
+    until it is `completed`, then download the result, the CSV or the annotated video.
+
+    **Authentication:** every `/api/v1` endpoint except `/api/v1/auth/token` needs
+    `Authorization: Bearer <token>`. Use the Authorize button above. The demo
+    credentials from `.env.example` are `admin` / `demo-password-123`.
+
+    **Counting line:** `line` is `x1,y1,x2,y2` as fractions of the frame (0 to 1, origin at
+    the top-left). Walking from the first point to the second, crossing toward the right-hand
+    side counts as `in` and toward the left-hand side as `out`. For `0,0.6,1,0.6`, `in`
+    means moving down the image.
+
+    **Errors** always have the form `{"error": {"code": "...", "message": "..."}}`.
+tags:
+  - name: Health
+    description: Probes for orchestrators. No authentication.
+  - name: Authentication
+    description: Exchange credentials for a JWT.
+  - name: Jobs
+    description: Submit videos and fetch their results.
+servers:
+  - url: /
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      description: Returns 200 while the API process is running.
+      security: []
+      responses:
+        "200":
+          description: The service is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: ok}
+  /ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe
+      description: |
+        Succeeds only when Redis answers, at least one worker is alive and every allowed
+        model has been loaded by a worker.
+      security: []
+      responses:
+        "200":
+          description: The service can accept and process jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: ready}
+                  workers: {type: integer, example: 1}
+                  models:
+                    type: array
+                    items: {type: string}
+                    example: [yolov8n, yolov8s]
+        "503":
+          description: |
+            Not ready. Codes: `queue_unavailable` (Redis unreachable), `worker_unavailable`
+            (no worker running), `models_not_loaded` (a worker has not loaded every model).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example:
+                error: {code: worker_unavailable, message: No worker is running}
+  /api/v1/auth/token:
+    post:
+      tags: [Authentication]
+      summary: Get an access token
+      description: |
+        Returns a signed JWT. Send it as `Authorization: Bearer <token>`. Limited per client
+        address (default 10 requests per minute).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: "#/components/schemas/Credentials"}
+          application/json:
+            schema: {$ref: "#/components/schemas/Credentials"}
+      responses:
+        "200":
+          description: Credentials accepted.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Token"}
+        "401":
+          description: Wrong username or password (`invalid_credentials`).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example:
+                error: {code: invalid_credentials, message: Incorrect username or password}
+        "422":
+          description: Username or password missing (`invalid_credentials_format`).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/jobs:
+    post:
+      tags: [Jobs]
+      summary: Submit a video
+      description: |
+        Saves the upload and queues it for processing. Returns immediately with a job ID;
+        the video is processed in the background by a worker.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: The video. Allowed types .mp4, .avi, .mov, .mkv. Size and duration limits apply.
+                line:
+                  type: string
+                  default: "0,0.5,1,0.5"
+                  example: "0,0.6,1,0.6"
+                  description: Counting line as x1,y1,x2,y2, each between 0 and 1, with two different points.
+                model:
+                  type: string
+                  enum: [yolov8n, yolov8s]
+                  default: yolov8n
+                  description: yolov8n is faster, yolov8s is more accurate.
+                confidence:
+                  type: number
+                  default: 0.35
+                  exclusiveMinimum: true
+                  exclusiveMaximum: true
+                  minimum: 0
+                  maximum: 1
+                  description: Detection confidence threshold, between 0 and 1 (exclusive).
+      responses:
+        "202":
+          description: The job was queued.
+          headers:
+            Location:
+              description: URL of the job.
+              schema: {type: string, example: /api/v1/jobs/2ebeb46629654a93858ce1197c5a41cb}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JobCreated"}
+        "400":
+          description: |
+            Bad upload. Codes: `missing_file`, `empty_file`, `unsupported_format`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example:
+                error: {code: unsupported_format, message: "Allowed formats: .mp4, .avi, .mov, .mkv"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "413":
+          description: The upload exceeds the size limit (`request_entity_too_large`).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "422":
+          description: |
+            Invalid field. Codes: `invalid_line`, `invalid_model`, `invalid_confidence`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example:
+                error: {code: invalid_line, message: "line must be x1,y1,x2,y2 with values between 0 and 1"}
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          description: The job queue is unavailable (`queue_unavailable`).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/jobs/{job_id}:
+    get:
+      tags: [Jobs]
+      summary: Get job status
+      description: |
+        Status goes `pending`, `processing`, then `completed` or `failed`. While processing,
+        `progress` goes from 0 to 1. A completed job includes a summary and download links;
+        a failed job includes an `error`.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: The job.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Job"}
+              examples:
+                processing:
+                  summary: Running
+                  value:
+                    job_id: 2ebeb46629654a93858ce1197c5a41cb
+                    status: processing
+                    progress: 0.664
+                    error: null
+                completed:
+                  summary: Finished
+                  value:
+                    job_id: 2ebeb46629654a93858ce1197c5a41cb
+                    status: completed
+                    progress: 1.0
+                    error: null
+                    summary:
+                      processing: {fps: 17.46, seconds: 34.49}
+                      totals:
+                        person: {in: 1, out: 0}
+                        bicycle: {in: 1, out: 0}
+                        car: {in: 2, out: 0}
+                        motorcycle: {in: 0, out: 0}
+                        bus: {in: 0, out: 0}
+                        truck: {in: 0, out: 0}
+                    links:
+                      video: /api/v1/jobs/2ebeb46629654a93858ce1197c5a41cb/video
+                      result: /api/v1/jobs/2ebeb46629654a93858ce1197c5a41cb/result
+                      result_csv: /api/v1/jobs/2ebeb46629654a93858ce1197c5a41cb/result.csv
+                failed:
+                  summary: Failed
+                  value:
+                    job_id: 2ebeb46629654a93858ce1197c5a41cb
+                    status: failed
+                    progress: 0.0
+                    error: {code: invalid_video, message: The video is truncated or corrupt}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/JobNotFound"}
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/jobs/{job_id}/result:
+    get:
+      tags: [Jobs]
+      summary: Download the count report (JSON)
+      description: |
+        Totals per class and direction, plus one event per counted object. Available only for
+        completed jobs.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: The full report.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Report"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: Unknown job (`job_not_found`) or deleted file (`artifact_expired`).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409": {$ref: "#/components/responses/JobNotFinished"}
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/jobs/{job_id}/result.csv:
+    get:
+      tags: [Jobs]
+      summary: Download the count report (CSV)
+      description: One row per counted object with `track_id`, `class`, `direction`, `time_seconds`.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: The CSV report.
+          content:
+            text/csv:
+              schema: {type: string}
+              example: |
+                track_id,class,direction,time_seconds
+                1,car,in,1.72
+                13,car,in,3.62
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: Unknown job (`job_not_found`) or deleted file (`artifact_expired`).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409": {$ref: "#/components/responses/JobNotFinished"}
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/jobs/{job_id}/video:
+    get:
+      tags: [Jobs]
+      summary: Download the annotated video
+      description: |
+        H.264 MP4 with boxes, track IDs, movement trails, the counting line and live counters.
+        Available only for completed jobs.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: The annotated video.
+          content:
+            video/mp4:
+              schema: {type: string, format: binary}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: Unknown job (`job_not_found`) or deleted file (`artifact_expired`).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409": {$ref: "#/components/responses/JobNotFinished"}
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      description: The job ID returned when the video was submitted (32 hexadecimal characters).
+      schema: {type: string, example: 2ebeb46629654a93858ce1197c5a41cb}
+  responses:
+    Unauthorized:
+      description: |
+        Missing, invalid or expired token. Codes: `missing_token`, `invalid_token`, `token_expired`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example:
+            error: {code: missing_token, message: A bearer token is required}
+    JobNotFound:
+      description: Unknown job ID (`job_not_found`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example:
+            error: {code: job_not_found, message: Job not found}
+    JobNotFinished:
+      description: The job has not completed successfully (`job_not_finished`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example:
+            error: {code: job_not_finished, message: The job has not finished successfully}
+    TooManyRequests:
+      description: Rate limit exceeded (`too_many_requests`). See the `Retry-After` header.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema: {type: integer}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string}
+            message: {type: string}
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string, example: admin}
+        password: {type: string, format: password, example: demo-password-123}
+    Token:
+      type: object
+      properties:
+        access_token: {type: string}
+        token_type: {type: string, example: bearer}
+        expires_in: {type: integer, description: Lifetime in seconds., example: 3600}
+    JobCreated:
+      type: object
+      properties:
+        job_id: {type: string, example: 2ebeb46629654a93858ce1197c5a41cb}
+        status: {type: string, example: pending}
+    Direction:
+      type: object
+      properties:
+        in: {type: integer}
+        out: {type: integer}
+    Totals:
+      type: object
+      description: Counts per class. The classes are person, bicycle, car, motorcycle, bus and truck.
+      additionalProperties: {$ref: "#/components/schemas/Direction"}
+    JobError:
+      type: object
+      nullable: true
+      properties:
+        code:
+          type: string
+          description: invalid_video, model_unavailable, processing_failed or job_failed.
+        message: {type: string}
+    Job:
+      type: object
+      properties:
+        job_id: {type: string}
+        status: {type: string, enum: [pending, processing, completed, failed]}
+        progress: {type: number, minimum: 0, maximum: 1}
+        error: {$ref: "#/components/schemas/JobError"}
+        summary:
+          type: object
+          description: Present when the job is completed.
+          properties:
+            totals: {$ref: "#/components/schemas/Totals"}
+            processing:
+              type: object
+              properties:
+                seconds: {type: number}
+                fps: {type: number}
+        links:
+          type: object
+          description: Present when the job is completed.
+          properties:
+            video: {type: string}
+            result: {type: string}
+            result_csv: {type: string}
+    Event:
+      type: object
+      properties:
+        track_id: {type: integer, example: 1}
+        class: {type: string, example: car}
+        direction: {type: string, enum: [in, out]}
+        time_seconds: {type: number, example: 1.72}
+    Report:
+      type: object
+      properties:
+        job_id: {type: string}
+        model: {type: string, example: yolov8n}
+        confidence: {type: number, example: 0.35}
+        line:
+          type: array
+          items: {type: number}
+          example: [0.0, 0.6, 1.0, 0.6]
+        video:
+          type: object
+          properties:
+            width: {type: integer, example: 1920}
+            height: {type: integer, example: 1080}
+            fps: {type: number, example: 59.94}
+            frames: {type: integer, example: 602}
+        totals: {$ref: "#/components/schemas/Totals"}
+        events:
+          type: array
+          items: {$ref: "#/components/schemas/Event"}
+        processing:
+          type: object
+          properties:
+            seconds: {type: number}
+            fps: {type: number}
+security:
+  - bearerAuth: []
