@@ -1,0 +1,17 @@
+docker stats --no-stream during the 10 and 50 user runs (one worker)
+
+project-api-1      CPU 4.07%    MEM 106.1MiB    PIDS 9
+project-worker-1   CPU 740.08%  MEM 638.8MiB    PIDS 49
+project-redis-1    CPU 1.03%    MEM 9.18MiB     PIDS 6
+
+project-api-1      CPU 5.63%    MEM 106.7MiB    PIDS 9
+project-worker-1   CPU 494.78%  MEM 1.556GiB    PIDS 65
+project-redis-1    CPU 1.21%    MEM 9.262MiB    PIDS 6
+
+project-api-1      CPU 33.10%   MEM 107.6MiB    PIDS 9
+project-worker-1   CPU 678.84%  MEM 675.3MiB    PIDS 49
+project-redis-1    CPU 3.43%    MEM 9.543MiB    PIDS 6
+
+project-api-1      CPU 5.65%    MEM 108.4MiB    PIDS 9
+project-worker-1   CPU 702.14%  MEM 751.6MiB    PIDS 49
+project-redis-1    CPU 1.35%    MEM 9.461MiB    PIDS 6
